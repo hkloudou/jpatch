@@ -30,7 +30,7 @@ func benchWrites(n int, merge bool) (writes []write) {
 	for i := 0; i < n; i++ {
 		k := (2*i + 1) * benchMembers / (2 * n)
 		if merge {
-			writes = append(writes, patch("", fmt.Sprintf(`{"key%05d":{"score":%d,"tags":null,"seen":true}}`, k, i)))
+			writes = append(writes, patch("/", fmt.Sprintf(`{"key%05d":{"score":%d,"tags":null,"seen":true}}`, k, i)))
 		} else {
 			writes = append(writes, replace(fmt.Sprintf("/key%05d/name", k), fmt.Sprintf(`"renamed-%d"`, i)))
 		}
@@ -91,6 +91,6 @@ func BenchmarkSmall(b *testing.B) {
 	doc := []byte(`{"user":{"name":"Alice","age":30,"email":"alice@example.com"},"tags":["a","b"],"active":true,"score":1.50}`)
 	b.Run("Replace", func(b *testing.B) { benchmark(b, doc, []write{replace("/user/name", `"Bob"`)}) })
 	b.Run("MergePatch", func(b *testing.B) {
-		benchmark(b, doc, []write{patch("", `{"user":{"age":null,"city":"NYC"},"active":false}`)})
+		benchmark(b, doc, []write{patch("/", `{"user":{"age":null,"city":"NYC"},"active":false}`)})
 	})
 }

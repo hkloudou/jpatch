@@ -149,7 +149,7 @@ func TestMergePatch_WhereTheyAgree(t *testing.T) {
 }
 
 // TestReplace_WhereTheyDiffer：jpatch 的 Replace 和 sjson 的 SetRawBytes 不同
-// 的每一处。两者的路径写法不同：jpatch 是 JSON Pointer，sjson 用 "." 分隔。
+// 的每一处。两者的路径写法不同：jpatch 用 "/" 分隔，sjson 用 "." 分隔。
 func TestReplace_WhereTheyDiffer(t *testing.T) {
 	for _, tt := range []struct{ what, doc, pointer, dotted, value, jpatch, sjson string }{
 		// sjson 不检查值，也不检查文档：给它什么，它就拼进去什么，不报错。
@@ -179,12 +179,12 @@ func TestReplace_WhereTheyDiffer(t *testing.T) {
 			`{"a":{"0":9}}`, `{"a":[9]}`},
 
 		// 路径的写法。在 sjson 里 "." 是分隔符，名字里的 "." 要转义；"#" 等
-		// 字符另有含义。JSON Pointer 只有 "/" 和 "~" 要转义。
+		// 字符另有含义。jpatch 的路径里名字原样使用，没有转义。
 		{"a name with a dot, written plainly", `{"a.b":1,"a":{"b":2}}`, "/a.b", "a.b", `9`,
 			`{"a.b":9,"a":{"b":2}}`, `{"a.b":1,"a":{"b":9}}`},
 		{"a name that is #", `{"a":{"b":1}}`, "/a/#", "a.#", `9`,
 			`{"a":{"b":1,"#":9}}`, `{"a":{"b":1}}`},
-		{"the document itself", `{"a":1}`, "", "", `9`,
+		{"the document itself", `{"a":1}`, "/", "", `9`,
 			`9`, `{"a":1,"":9}`},
 
 		// 同一个名字出现两次：sjson 写的是前一个，而读这份文档的人（包括

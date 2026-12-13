@@ -43,7 +43,7 @@ func FuzzCheck(f *testing.F) {
 }
 
 // FuzzWrites：在任意文档上、任意路径上做两次任意的写入。写入成功与否只取决
-// 于它自己：文档是 JSON、路径是 JSON Pointer、值是 JSON，就成功。结果一定
+// 于它自己：文档是 JSON、路径以 "/" 开头而且写得对、值是 JSON，就成功。结果一定
 // 是 JSON，一定与用直白的方式（见 plainly）做同样的写入得到的相同，失败的
 // 写入一定不改动文档。
 func FuzzWrites(f *testing.F) {
@@ -53,9 +53,11 @@ func FuzzWrites(f *testing.F) {
 		merge, merge2                 bool
 	}{
 		{`{"a":{"b":1},"c":[1,2]}`, "/a", `{"b":null,"d":{"e":null,"f":2}}`, "/a/d/g", `[null]`, true, false},
-		{`{"a":1,"a":2}`, "", `{"a":{"x":1},"a":{"y":null}}`, "/a", `null`, true, true},
-		{` [1, 2] `, "/0/1", ` {"k": "v"} `, "", `{"0":{"1":null}}`, false, true},
-		{``, "/a~1b/~0", `1`, "/a~1b", `{"~":null,"n":{}}`, false, true},
+		{`{"a":1,"a":2}`, "/", `{"a":{"x":1},"a":{"y":null}}`, "/a", `null`, true, true},
+		{` [1, 2] `, "/0/1", ` {"k": "v"} `, "/", `{"0":{"1":null}}`, false, true},
+		{`{"":{"":1},"a/b":2}`, "//", `2`, "", `{"a":1}`, false, true},
+		{`{"a/b":2,"m~n":3}`, "/a~1b", `2`, "/x/", `{"a/b":null,"m~n":{}}`, false, true},
+		{``, "/a.b/c-d", `1`, "/a.b", `{"c-d":null,"n":{}}`, false, true},
 		{`{"caf` + u + `00e9":1,"x":{"long":"` + strings.Repeat("y", 70) + `"}}`, "/café", `2`, "/x", `{"long":null}`, false, true},
 		{`{"a":1}`, "a", `1`, "/a", `{`, false, true},
 	} {
@@ -64,10 +66,10 @@ func FuzzWrites(f *testing.F) {
 	// 太深的值：单独来看就太深的、放到路径之下才太深的、还没等到写坏的地方
 	// 就已经太深的。
 	deep := strings.Repeat("[", MaxDepth)
-	f.Add([]byte(`{}`), "", []byte(deep+"["+"]"+strings.Repeat("]", MaxDepth)), false, "/a", []byte(deep+strings.Repeat("]", MaxDepth)), true)
-	f.Add([]byte(`{}`), "/a/b", []byte(deep+"x"), false, "", []byte(deep+"[x"), true)
+	f.Add([]byte(`{}`), "/", []byte(deep+"["+"]"+strings.Repeat("]", MaxDepth)), false, "/a", []byte(deep+strings.Repeat("]", MaxDepth)), true)
+	f.Add([]byte(`{}`), "/a/b", []byte(deep+"x"), false, "/", []byte(deep+"[x"), true)
 	// 一个 float64 放不下的数字后面，同一个名字出现两次。
-	f.Add([]byte(`{"a":1}`), "", []byte(`{"n":1e400,"a":{"x":1},"a":{"y":2}}`), true, "/b", []byte(`{"n":-1E999,"k":[],"k":{}}`), true)
+	f.Add([]byte(`{"a":1}`), "/", []byte(`{"n":1e400,"a":{"x":1},"a":{"y":2}}`), true, "/b", []byte(`{"n":-1E999,"k":[],"k":{}}`), true)
 	f.Fuzz(func(t *testing.T, doc []byte, path string, body []byte, merge bool, path2 string, body2 []byte, merge2 bool) {
 		d, err := Parse(doc)
 		blank := len(bytes.Trim(doc, " \t\r\n")) == 0

@@ -74,7 +74,7 @@ func sameJSON(a, b string) bool {
 
 func TestReplace(t *testing.T) {
 	for _, tt := range []struct{ name, base, path, body, want string }{
-		{"the whole document", `{"old":"data"}`, "", `{"new":"data"}`, `{"new":"data"}`},
+		{"the whole document", `{"old":"data"}`, "/", `{"new":"data"}`, `{"new":"data"}`},
 		{"a field", `{"user":{"name":"Alice","age":30}}`, "/user/name", `"Bob"`, `{"user":{"name":"Bob","age":30}}`},
 		{"a field four levels down", `{"data":{"user":{"profile":{"city":"LA"}}}}`, "/data/user/profile/city", `"NYC"`,
 			`{"data":{"user":{"profile":{"city":"NYC"}}}}`},
@@ -88,8 +88,6 @@ func TestReplace(t *testing.T) {
 		{"the space around a value is dropped, the space inside it kept", `{}`, "/a", " [1, 2]\n", `{"a":[1, 2]}`},
 		{"the space around the document is dropped too", " \n{\"k\":1}\t", "/a", `1`, `{"k":1,"a":1}`},
 		{"on no document at all", ``, "/a", `1`, `{"a":1}`},
-		{"the field with no name", `{"k":1}`, "/", `2`, `{"k":1,"":2}`},
-		{"a field with no name on the way", `{"":{"x":1}}`, "//y", `2`, `{"":{"x":1,"y":2}}`},
 	} {
 		if got := merged(t, tt.base, replace(tt.path, tt.body)); got != tt.want {
 			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
@@ -102,8 +100,8 @@ func TestReplace(t *testing.T) {
 
 // TestSlashIsTheOnlySeparator：路径只在 "/" 处拆开，别处都不拆，所以 "."
 // 或 "-" 是名字的一部分。"/a.b" 是名为 "a.b" 的成员，"/a/b" 是成员 "a" 的
-// 成员 "b"：这是两个不同的位置，写入其中一个不会动另一个。名字本身带 "/"
-// 或 "~" 时，按 RFC 6901 写成 "~1" 和 "~0"。
+// 成员 "b"：这是两个不同的位置，写入其中一个不会动另一个。名字原样使用，
+// 没有转义；别的字符是什么都行。
 func TestSlashIsTheOnlySeparator(t *testing.T) {
 	const base = `{"a":{"b":1},"a.b":{"old":true}}`
 	for _, tt := range []struct {
@@ -118,9 +116,9 @@ func TestSlashIsTheOnlySeparator(t *testing.T) {
 		{"below a name with a dot", replace("/a.b/c.d", `9`), `{"a":{"b":1},"a.b":{"old":true,"c.d":9}}`},
 		{"a name with a dot that is not there", replace("/v1.2", `9`), `{"a":{"b":1},"a.b":{"old":true},"v1.2":9}`},
 		{"a name with a hyphen", replace("/a-b", `9`), `{"a":{"b":1},"a.b":{"old":true},"a-b":9}`},
-		{"a name with a slash", replace("/a~1b", `9`), `{"a":{"b":1},"a.b":{"old":true},"a/b":9}`},
-		{"a name with a tilde", replace("/a~0b", `9`), `{"a":{"b":1},"a.b":{"old":true},"a~b":9}`},
-		{"a name that reads like an escape once unescaped", replace("/a~01b", `9`), `{"a":{"b":1},"a.b":{"old":true},"a~1b":9}`},
+		{"a name with a space, a quote and a backslash", replace("/a b\"\\", `9`), `{"a":{"b":1},"a.b":{"old":true},"a b\"\\":9}`},
+		{"a name that is not ASCII", replace("/名字/é", `9`), `{"a":{"b":1},"a.b":{"old":true},"名字":{"é":9}}`},
+		{"a name that reads like a number or a wildcard", replace("/0/*/#", `9`), `{"a":{"b":1},"a.b":{"old":true},"0":{"*":{"#":9}}}`},
 	} {
 		if got := merged(t, base, tt.write); got != tt.want {
 			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
@@ -158,7 +156,7 @@ func TestWhatIsInTheWayBecomesAnObject(t *testing.T) {
 		if got, want := merged(t, inTheWay, replace("/name", `"x"`)), `{"name":"x"}`; got != want {
 			t.Errorf("replace into the document %s: got %s, want %s", inTheWay, got, want)
 		}
-		if got, want := merged(t, `{}`, replace("", inTheWay), patch("/a/b", `{"c":1}`)), `{"a":{"b":{"c":1}}}`; got != want {
+		if got, want := merged(t, `{}`, replace("/", inTheWay), patch("/a/b", `{"c":1}`)), `{"a":{"b":{"c":1}}}`; got != want {
 			t.Errorf("the document replaced by %s, then patched below: got %s, want %s", inTheWay, got, want)
 		}
 	}
@@ -192,7 +190,7 @@ func TestWhatAWriteDoesNotTouchStaysAsWritten(t *testing.T) {
 		base := `{"k":` + value + `,"z":1}`
 		for _, w := range []write{
 			replace("/t", `1`),     // 另一个字段
-			patch("", `{"t":1}`),   // 整份文档
+			patch("/", `{"t":1}`),  // 整份文档
 			patch("/o", `{"t":1}`), // 另一个字段
 			replace("/o/p/q", `1`), // 另一个字段的下面
 		} {
@@ -216,15 +214,16 @@ func TestNamesStayAsWritten(t *testing.T) {
 	}{
 		{"the names of members no write named", replace("/new", `0`), base[:len(base)-1] + `,"new":0}`},
 		{"a path finds a name written with an escape", replace("/café", `9`), strings.Replace(base, `:1`, `:9`, 1)},
-		{"so does a path to a name with an escaped slash", replace("/a~1b", `9`), strings.Replace(base, `:2`, `:9`, 1)},
-		{"a patch finds it however the patch spells it", patch("", `{"caf`+u+`00E9":9,"a/b":8,"`+string(rune(0x1F600))+`":7}`),
+		{"a patch finds it however the patch spells it", patch("/", `{"caf`+u+`00E9":9,"a/b":8,"`+string(rune(0x1F600))+`":7}`),
 			`{"caf` + u + `00e9":9,"a\/b":8,"<&>":3,"tab\there":4,"` + u + `d83d` + u + `de00":7}`},
-		{"a patch removes it however the patch spells it", patch("", `{"`+u+`0063afé":null,"tab`+u+`0009here":null}`),
+		{"a patch removes it however the patch spells it", patch("/", `{"`+u+`0063afé":null,"tab`+u+`0009here":null}`),
 			`{"a\/b":2,"<&>":3,"` + u + `d83d` + u + `de00":5}`},
-		{"a new name from a patch is spelled as the patch spells it", patch("", `{"n`+u+`00e9w":{"x\/y":1}}`),
+		{"a new name from a patch is spelled as the patch spells it", patch("/", `{"n`+u+`00e9w":{"x\/y":1}}`),
 			base[:len(base)-1] + `,"n` + u + `00e9w":{"x\/y":1}}`},
-		{"a new name from a path is escaped only where it must be", replace("/q\"\\\n\x01é<~1", `0`),
-			base[:len(base)-1] + `,"q\"\\\n` + u + `0001é</":0}`},
+		{"a new name from a path is escaped only where it must be", replace("/q\"\\\n\x01é<", `0`),
+			base[:len(base)-1] + `,"q\"\\\n` + u + `0001é<":0}`},
+		// 名字里带 "/" 的成员没有路径，补丁照样找得到它。
+		{"a name with a slash, by a patch", patch("/", `{"a/b":9}`), strings.Replace(base, `:2`, `:9`, 1)},
 	} {
 		if got := merged(t, base, tt.write); got != tt.want {
 			t.Errorf("%s:\n  got  %s\n  want %s", tt.name, got, tt.want)
@@ -247,7 +246,7 @@ func TestNamesThatCannotBeReadStayApart(t *testing.T) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 	// 而且每一个都能单独指到。
-	if got, want := merged(t, base, patch("", `{"`+u+`D83E":null}`), replace("/\xfe", `9`)),
+	if got, want := merged(t, base, patch("/", `{"`+u+`D83E":null}`), replace("/\xfe", `9`)),
 		`{"`+u+`d83d":1,"`+u+`de00":3,"`+"\xff"+`":4,"`+"\xfe"+`":9,"`+u+`fffd":6}`; got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -268,11 +267,11 @@ func TestMembersKeepTheirOrder(t *testing.T) {
 		want   string
 	}{
 		{"replaced in place", []write{replace("/a", `9`)}, `{"z":1,"a":9,"m":3}`},
-		{"patched in place", []write{patch("", `{"a":9}`)}, `{"z":1,"a":9,"m":3}`},
+		{"patched in place", []write{patch("/", `{"a":9}`)}, `{"z":1,"a":9,"m":3}`},
 		{"a new member is last", []write{replace("/b", `9`)}, `{"z":1,"a":2,"m":3,"b":9}`},
-		{"a patch's new members come in its order", []write{patch("", `{"m":null,"q":{"y":1,"x":2},"b":0}`)}, `{"z":1,"a":2,"q":{"y":1,"x":2},"b":0}`},
-		{"removed and set again", []write{patch("", `{"a":null}`), patch("", `{"a":5}`)}, `{"z":1,"m":3,"a":5}`},
-		{"everything removed", []write{patch("", `{"z":null,"a":null,"m":null}`)}, `{}`},
+		{"a patch's new members come in its order", []write{patch("/", `{"m":null,"q":{"y":1,"x":2},"b":0}`)}, `{"z":1,"a":2,"q":{"y":1,"x":2},"b":0}`},
+		{"removed and set again", []write{patch("/", `{"a":null}`), patch("/", `{"a":5}`)}, `{"z":1,"m":3,"a":5}`},
+		{"everything removed", []write{patch("/", `{"z":null,"a":null,"m":null}`)}, `{}`},
 	} {
 		if got := merged(t, base, tt.writes...); got != tt.want {
 			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
@@ -285,7 +284,7 @@ func TestMembersKeepTheirOrder(t *testing.T) {
 // 否则文档也就不是 JSON 了。
 func TestAValueThatIsNotJSONFails(t *testing.T) {
 	for _, body := range []string{``, " \n", `{invalid`, `not json`, `{"a":1}garbage`, `{"a":1}{"b":2}`, `[1,`, `'a'`, "\v1", "1\f", "\xef\xbb\xbf1"} {
-		for _, w := range []write{replace("", body), replace("/f", body), patch("", body), patch("/f/g", body)} {
+		for _, w := range []write{replace("/", body), replace("/f", body), patch("/", body), patch("/f/g", body)} {
 			if out, err := apply(`{"x":1}`, w); !errors.Is(err, ErrValue) {
 				t.Errorf("%v: %s, %v; want ErrValue", w, out, err)
 			}
@@ -303,10 +302,10 @@ func TestAValueThatIsNotJSONFails(t *testing.T) {
 	}
 }
 
-// TestAPathThatIsNotAPointerFails：路径要么是 ""，要么以 "/" 开头；"~"
-// 后面只能是 "0" 或 "1"。
-func TestAPathThatIsNotAPointerFails(t *testing.T) {
-	for _, path := range []string{"a", "a/b", "user.name", "/a~", "/a~2b", "/~", "/a/~x/b"} {
+// TestAPathThatIsNotOneFails：路径以 "/" 开头，空串不是路径；名字不能是
+// 空的；路径里不能有 "~"。
+func TestAPathThatIsNotOneFails(t *testing.T) {
+	for _, path := range []string{"", " ", " /", "a", "a/b", "//", "/a/", "//a", "/a//b", "///", "/a~1b", "/a~0b", "/~", "/a/b~", "user.name", "/a~", "/a~2b", "/~", "/a/~x/b"} {
 		for _, w := range []write{replace(path, `1`), patch(path, `{"a":1}`)} {
 			if out, err := apply(`{"x":1}`, w); !errors.Is(err, ErrPath) {
 				t.Errorf("%v: %s, %v; want ErrPath", w, out, err)
@@ -327,14 +326,14 @@ func TestADocumentIsNeverNestedDeeperThanItCanBeRead(t *testing.T) {
 		write write
 		fits  bool
 	}{
-		{"the deepest document there is, as the document", replace("", arrays(MaxDepth)), true},
-		{"one level more", replace("", arrays(MaxDepth+1)), false},
+		{"the deepest document there is, as the document", replace("/", arrays(MaxDepth)), true},
+		{"one level more", replace("/", arrays(MaxDepth+1)), false},
 		{"a field takes one level", replace("/a", arrays(MaxDepth-1)), true},
 		{"so the deepest value does not fit under it", replace("/a", arrays(MaxDepth)), false},
 		{"three names take three", replace("/a/b/c", arrays(MaxDepth-3)), true},
 		{"and no less", replace("/a/b/c", arrays(MaxDepth-2)), false},
 		{"a patch at a field", patch("/a", objects(200)), true},
-		{"the deepest patch there is, of the document", patch("", objects(MaxDepth)), true},
+		{"the deepest patch there is, of the document", patch("/", objects(MaxDepth)), true},
 		{"a patch as deep, at a field", patch("/a", objects(MaxDepth)), false},
 		{"a patch one level less deep, at a field", patch("/a", objects(MaxDepth-1)), true},
 		{"an array in a patch counts too", patch("/a/b", `{"x":`+arrays(MaxDepth-2)+`}`), false},
@@ -364,7 +363,7 @@ func TestADocumentIsNeverNestedDeeperThanItCanBeRead(t *testing.T) {
 	}
 	// 文档里已经有的深度和写入的深度不相加：写入落在已有成员所在的位置。
 	deep := objects(MaxDepth)
-	if got := merged(t, deep, patch("", objects(MaxDepth - 1)[:5*(MaxDepth-1)]+`{"x":1}`+strings.Repeat("}", MaxDepth-1))); !json.Valid([]byte(got)) {
+	if got := merged(t, deep, patch("/", objects(MaxDepth - 1)[:5*(MaxDepth-1)]+`{"x":1}`+strings.Repeat("}", MaxDepth-1))); !json.Valid([]byte(got)) {
 		t.Error("a deep patch into a document as deep")
 	}
 }
@@ -398,9 +397,11 @@ func TestAFailedWriteChangesNothing(t *testing.T) {
 	for _, w := range []write{
 		replace("/a/new/deeper", `{broken`),
 		patch("/a", `{"b":null,"c":1,"d":}`),
-		patch("", `{"k":null} trailing`),
+		patch("/", `{"k":null} trailing`),
 		replace("no-slash", `1`),
 		replace("/a/~2", `1`),
+		replace("/a/", `1`),
+		replace("", `1`),
 		replace("/x/y", strings.Repeat("[", MaxDepth)+strings.Repeat("]", MaxDepth)),
 	} {
 		if err := w.applyTo(d); err == nil {
@@ -421,12 +422,12 @@ func TestAFailedWriteChangesNothing(t *testing.T) {
 // 改动原来的文档，也不能改动 Document 自己。
 func TestBytesSharesMemoryWithNothing(t *testing.T) {
 	for _, tt := range []struct{ name, path, body string }{
-		{"of the document", "", `{"a":1}`},
+		{"of the document", "/", `{"a":1}`},
 		{"of a field", "/f", `{"a":[1,2]}`},
-		{"that is null", "", `null`},
-		{"that is a number", "", `5`},
-		{"that is a string", "", `"hello"`},
-		{"that is an array", "", `[1,2]`},
+		{"that is null", "/", `null`},
+		{"that is a number", "/", `5`},
+		{"that is a string", "/", `"hello"`},
+		{"that is an array", "/", `[1,2]`},
 	} {
 		for _, merge := range []bool{false, true} {
 			w := write{merge, tt.path, tt.body}
@@ -483,7 +484,7 @@ func TestNoDocumentAtAll(t *testing.T) {
 		if got := merged(t, base); got != `null` {
 			t.Errorf("%q, unwritten: %s", base, got)
 		}
-		if got := merged(t, base, patch("", `{"a":{"b":null,"c":1}}`)); got != `{"a":{"c":1}}` {
+		if got := merged(t, base, patch("/", `{"a":{"b":null,"c":1}}`)); got != `{"a":{"c":1}}` {
 			t.Errorf("%q, patched: %s", base, got)
 		}
 	}
@@ -495,7 +496,7 @@ func TestNoDocumentAtAll(t *testing.T) {
 		t.Errorf("the zero Document, written to: %s, %v", &d, err)
 	}
 	var e Document
-	if err := e.MergePatch("", []byte(`[1]`)); err != nil || e.String() != `[1]` {
+	if err := e.MergePatch("/", []byte(`[1]`)); err != nil || e.String() != `[1]` {
 		t.Errorf("the zero Document, patched: %s, %v", &e, err)
 	}
 }
@@ -507,7 +508,7 @@ func TestBytesIsExactlyAsLongAsItsMemory(t *testing.T) {
 	body := `{"blob":"` + strings.Repeat("x", 10_000) + `"}`
 	var replaced, patched, grown []write
 	for i := 0; i < 50; i++ {
-		replaced = append(replaced, replace("", body))
+		replaced = append(replaced, replace("/", body))
 		patched = append(patched, patch("/k", body))
 		grown = append(grown, replace(fmt.Sprintf("/k%d", i), body))
 	}
@@ -516,9 +517,9 @@ func TestBytesIsExactlyAsLongAsItsMemory(t *testing.T) {
 		"the document replaced fifty times": replaced,
 		"one field patched fifty times":     patched,
 		"fifty fields added":                grown,
-		"names that need escaping":          {patch("", `{"a \"quoted\" key":1,"plain":2}`), replace("/q\"\n", `1`)},
-		"members removed":                   {patch("", `{"blob":null,"a":1,"b":{"c":null}}`), patch("", `{"a":null}`)},
-		"an object left empty":              {patch("", `{"blob":null}`)},
+		"names that need escaping":          {patch("/", `{"a \"quoted\" key":1,"plain":2}`), replace("/q\"\n", `1`)},
+		"members removed":                   {patch("/", `{"blob":null,"a":1,"b":{"c":null}}`), patch("/", `{"a":null}`)},
+		"an object left empty":              {patch("/", `{"blob":null}`)},
 	} {
 		d, err := Parse([]byte(body))
 		if err != nil {
@@ -539,8 +540,8 @@ func TestBytesIsExactlyAsLongAsItsMemory(t *testing.T) {
 // 一次一次、每次都从文本重新开始应用相同。
 func TestManyWritesAreOneReading(t *testing.T) {
 	writes := []write{
-		replace("/a/b", `1`), patch("", `{"a":{"c":[1,null]},"z":null}`), replace("/z", `{"y":null}`),
-		patch("/z", `{"y":{"x":1},"w":2}`), replace("/a", `"s"`), patch("/a/b/c", `{"d":null,"e":{}}`), patch("", `{"k":null}`),
+		replace("/a/b", `1`), patch("/", `{"a":{"c":[1,null]},"z":null}`), replace("/z", `{"y":null}`),
+		patch("/z", `{"y":{"x":1},"w":2}`), replace("/a", `"s"`), patch("/a/b/c", `{"d":null,"e":{}}`), patch("/", `{"k":null}`),
 	}
 	const base = `{"k":[1,2],"z":0}`
 	d, err := Parse([]byte(base))
@@ -558,5 +559,45 @@ func TestManyWritesAreOneReading(t *testing.T) {
 	}
 	if want := `{"a":{"b":{"c":{"e":{}}}},"z":{"y":{"x":1},"w":2}}`; step != want {
 		t.Errorf("got %s, want %s", step, want)
+	}
+}
+
+// TestSlashIsTheDocument："/" 是文档本身。空串不是路径：一个没赋过值的路径
+// 变量是空串，它要是指着整份文档，写进去的值就会悄悄把整份文档换掉。
+func TestSlashIsTheDocument(t *testing.T) {
+	const base = `{"a":{"b":1},"k":3}`
+	if got, want := merged(t, base, replace("/", `[1]`)), `[1]`; got != want {
+		t.Errorf("a replace at /: got %s, want %s", got, want)
+	}
+	if got, want := merged(t, base, patch("/", `{"k":null,"n":4}`)), `{"a":{"b":1},"n":4}`; got != want {
+		t.Errorf("a patch at /: got %s, want %s", got, want)
+	}
+	var unset string
+	for _, w := range []write{replace(unset, `[1]`), patch(unset, `{"k":null}`)} {
+		if out, err := apply(base, w); !errors.Is(err, ErrPath) {
+			t.Errorf("%v: %s, %v; want ErrPath", w, out, err)
+		}
+	}
+	if out, err := Replace([]byte(base), unset, []byte(`1`)); !errors.Is(err, ErrPath) {
+		t.Errorf("Replace at the empty string: %s, %v", out, err)
+	}
+}
+
+// TestNamesNoPathCanSpell：名字是空的、或者带着 "/" 或 "~" 的成员没有路径。
+// 它们还是文档的成员：没有写入碰它们时原样留着，补丁按名字找得到它们，
+// 它们下面的成员也只有补丁写得到。
+func TestNamesNoPathCanSpell(t *testing.T) {
+	const base = `{"":{"x":1},"a/b":{"x":1},"m~n":{"x":1},"k":0}`
+	if got, want := merged(t, base, replace("/k", `9`)), `{"":{"x":1},"a/b":{"x":1},"m~n":{"x":1},"k":9}`; got != want {
+		t.Errorf("left as they are: got %s, want %s", got, want)
+	}
+	if got, want := merged(t, base, patch("/", `{"":{"x":2},"a/b":{"y":2},"m~n":null}`)), `{"":{"x":2},"a/b":{"x":1,"y":2},"k":0}`; got != want {
+		t.Errorf("found by a patch: got %s, want %s", got, want)
+	}
+	// 一个 JSON Pointer 的写法在这里不是另一个名字，而是一个错误。
+	for _, path := range []string{"/a~1b", "/m~0n", "/a~1b/x", "//x", "/" + "/"} {
+		if out, err := apply(base, replace(path, `9`)); !errors.Is(err, ErrPath) {
+			t.Errorf("a replace at %q: %s, %v; want ErrPath", path, out, err)
+		}
 	}
 }

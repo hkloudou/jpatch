@@ -111,7 +111,7 @@ func TestRemovedMembersDoNotPileUp(t *testing.T) {
 		if i%1000 == 999 {
 			p = fmt.Sprintf(`{"k%d":%d,"stay%d":%d}`, i+1, i+1, i, i)
 		}
-		if err := d.MergePatch("", []byte(p)); err != nil {
+		if err := d.MergePatch("/", []byte(p)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -266,7 +266,7 @@ func TestSettingAndRemovingOneNameOverAndOver(t *testing.T) {
 			if i%2 == 1 {
 				body = `{"lock":null}`
 			}
-			if err := d.MergePatch("", []byte(body)); err != nil {
+			if err := d.MergePatch("/", []byte(body)); err != nil {
 				t.Fatal(err)
 			}
 		}
