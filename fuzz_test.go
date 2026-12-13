@@ -61,6 +61,13 @@ func FuzzWrites(f *testing.F) {
 	} {
 		f.Add([]byte(seed.doc), seed.path, []byte(seed.body), seed.merge, seed.path2, []byte(seed.body2), seed.merge2)
 	}
+	// 太深的值：单独来看就太深的、放到路径之下才太深的、还没等到写坏的地方
+	// 就已经太深的。
+	deep := strings.Repeat("[", MaxDepth)
+	f.Add([]byte(`{}`), "", []byte(deep+"["+"]"+strings.Repeat("]", MaxDepth)), false, "/a", []byte(deep+strings.Repeat("]", MaxDepth)), true)
+	f.Add([]byte(`{}`), "/a/b", []byte(deep+"x"), false, "", []byte(deep+"[x"), true)
+	// 一个 float64 放不下的数字后面，同一个名字出现两次。
+	f.Add([]byte(`{"a":1}`), "", []byte(`{"n":1e400,"a":{"x":1},"a":{"y":2}}`), true, "/b", []byte(`{"n":-1E999,"k":[],"k":{}}`), true)
 	f.Fuzz(func(t *testing.T, doc []byte, path string, body []byte, merge bool, path2 string, body2 []byte, merge2 bool) {
 		d, err := Parse(doc)
 		blank := len(bytes.Trim(doc, " \t\r\n")) == 0
@@ -99,12 +106,17 @@ func FuzzWrites(f *testing.F) {
 				if !errors.Is(err, ErrPath) {
 					t.Fatalf("%v: %v; want ErrPath", w, err)
 				}
+			case len(names)+nesting([]byte(w.body)) > MaxDepth:
+				// 值在这么多名字之下放不下。它要是还写坏了，报的是先遇到的那
+				// 一样：太深，或者不是 JSON。（json.Valid 管不了这里：它把
+				// 太深的值也说成不是 JSON。）
+				if !errors.Is(err, ErrTooDeep) && !(errors.Is(err, ErrValue) && !json.Valid([]byte(w.body))) {
+					t.Fatalf("%.80v: %v; want ErrTooDeep", w, err)
+				}
 			case !json.Valid([]byte(w.body)):
 				if !errors.Is(err, ErrValue) {
-					t.Fatalf("%v: %v; want ErrValue", w, err)
+					t.Fatalf("%.80v: %v; want ErrValue", w, err)
 				}
-			case errors.Is(err, ErrTooDeep) && len(names) > 0:
-				// 值在这么多名字之下放不下：这也只取决于写入自己。
 			case err != nil:
 				t.Fatalf("on %q, %v: %v", before, w, err)
 			}
@@ -144,6 +156,7 @@ func FuzzWrites(f *testing.F) {
 // namesTwice 报告 text 里是否有哪个对象把同一个名字写了两次。
 func namesTwice(text []byte) bool {
 	dec := json.NewDecoder(bytes.NewReader(text))
+	dec.UseNumber()            // 否则 1e400 这样的数字会让它读不下去，后面的重名就看不到了
 	var open []map[string]bool // 每个还没闭合的容器；数组是 nil
 	name := false              // 下一个记号是不是成员的名字
 	for {
@@ -190,4 +203,26 @@ func membersIn(container []byte) (n int) {
 		n++
 	}
 	return n
+}
+
+// nesting 数出 text 里的数组和对象最深嵌套到第几层，字符串里的括号不算。
+// text 不必是合法的 JSON：只要括号是配对的，写坏的地方之前数得都对。
+func nesting(text []byte) (deepest int) {
+	depth, inString := 0, false
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case inString && c == '\\':
+			i++
+		case c == '"':
+			inString = !inString
+		case inString:
+		case c == '[' || c == '{':
+			if depth++; depth > deepest {
+				deepest = depth
+			}
+		case (c == ']' || c == '}') && depth > 0:
+			depth--
+		}
+	}
+	return deepest
 }
