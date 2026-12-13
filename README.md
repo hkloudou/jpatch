@@ -39,7 +39,7 @@ doc.Bytes() // {"user":{"name":"Bob","city":"NYC"},"tags":["a","b"]}
 
 ```go
 out, err := jpatch.Replace(doc, "/user/name", []byte(`"Bob"`))
-out, err := jpatch.MergePatch(doc, patch) // 就是 RFC 7396 的 MergePatch(doc, patch)
+out, err = jpatch.MergePatch(doc, patch) // 就是 RFC 7396 的 MergePatch(doc, patch)
 ```
 
 ## 它保证什么
