@@ -193,7 +193,7 @@ func TestReadingIsLinearInTheText(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch := strings.Repeat(`{"k":`, levels) + `{"new":` + payload + `}` + strings.Repeat("}", levels)
-	if err := d.MergePatch("", []byte(patch)); err != nil { // 由补丁打开到底
+	if err := d.MergePatch("/", []byte(patch)); err != nil { // 由补丁打开到底
 		t.Fatal(err)
 	}
 	if out, want := d.Bytes(), len(deep)+len(`,"new":`)+len(payload); len(out) != want || !json.Valid(out) {

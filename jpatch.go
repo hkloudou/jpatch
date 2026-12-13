@@ -12,12 +12,15 @@
 // 逐字节相同——数字、转义、空白、成员的顺序都不变；被写入的成员留在原位，
 // 新成员排在最后；而且不管要应用多少次写入，文档只读一遍。
 //
-// 路径是 JSON Pointer（RFC 6901）："" 是文档本身，"/user/name" 是成员
-// "user" 的成员 "name"。路径只指对象的成员：数组和 RFC 7396 里一样是一个
-// 整体，没有“数组的第几项”这种位置。路径经过的地方不是对象时——不存在、是
-// 数字、是数组，都一样——那里就变成一个对象，和 RFC 7396 对待不是对象的
-// 目标一样。所以一次写入只会因为它自己不对而失败，不会因为文档里已经有
-// 什么而失败。
+// 路径以 "/" 开头："/" 是文档本身，"/user/name" 是成员 "user" 的成员
+// "name"。"/" 是唯一的分隔符，名字原样使用，没有转义：所以 "/a.b" 是一个
+// 名字。空串不是路径——一个忘了赋值的路径不该指着整份文档；名字是空的、
+// 或者带着 "/" 或 "~" 的成员没有路径，要写它们得在所属的对象上打补丁。
+//
+// 路径只指对象的成员：数组和 RFC 7396 里一样是一个整体，没有“数组的第几
+// 项”这种位置。路径经过的地方不是对象时——不存在、是数字、是数组，都
+// 一样——那里就变成一个对象，和 RFC 7396 对待不是对象的目标一样。所以一次
+// 写入只会因为它自己不对而失败，不会因为文档里已经有什么而失败。
 //
 // 没有返回错误时，结果一定是合法的 JSON：文档在 Parse 时检查，每次写入的
 // 值在写入时检查，用的是和 encoding/json 完全相同的标准，嵌套上限也相同
@@ -36,8 +39,8 @@ var (
 	ErrDocument = errors.New("jpatch: the document is not valid JSON")
 	// ErrValue：一次写入的值（或补丁）不是合法的 JSON。
 	ErrValue = errors.New("jpatch: the value is not valid JSON")
-	// ErrPath：路径不是一个 JSON Pointer。
-	ErrPath = errors.New("jpatch: the path is not a JSON Pointer")
+	// ErrPath：路径不以 "/" 开头，或者里面有空的名字，或者有 "~"。
+	ErrPath = errors.New("jpatch: the path is not valid")
 	// ErrTooDeep：一次写入的值放到它的路径之下，嵌套会超过 MaxDepth 层。
 	// 值是从头往后检查的，先遇到哪样不对就报哪样：嵌套先超了，就是这个
 	// 错误，哪怕它后面还写坏了；路径本身比 MaxDepth 还长时也是，值不用看。
@@ -87,7 +90,7 @@ func (d *Document) Replace(path string, value []byte) error {
 }
 
 // MergePatch 以 path 上的值为目标，执行 RFC 7396 的 MergePatch。path 为
-// "" 时，它就是 RFC 的函数本身；path 上没有成员、或者不是对象时，目标就是
+// "/" 时，它就是 RFC 的函数本身；path 上没有成员、或者不是对象时，目标就是
 // RFC 里那个 “is not an Object” 的目标。
 //
 // 表示删除的是补丁里成员的值 null。补丁本身是 null 时，它和任何不是对象的
@@ -165,7 +168,7 @@ func MergePatch(doc, patch []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := d.MergePatch("", patch); err != nil {
+	if err := d.MergePatch("/", patch); err != nil {
 		return nil, err
 	}
 	return d.Bytes(), nil

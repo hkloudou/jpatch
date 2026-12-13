@@ -94,7 +94,7 @@ func jpatchPatch(doc []byte, patches [][]byte) []byte {
 		panic(err)
 	}
 	for _, patch := range patches {
-		if err := d.MergePatch("", patch); err != nil {
+		if err := d.MergePatch("/", patch); err != nil {
 			panic(err)
 		}
 	}

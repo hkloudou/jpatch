@@ -70,7 +70,7 @@ func TestRFC7396_Section3(t *testing.T) {
      "content": "This will be unchanged",
      "phoneNumber": "+01-123-456-7890"
    }`
-	got := merged(t, original, patch("", request))
+	got := merged(t, original, patch("/", request))
 	if !sameJSON(got, result) {
 		t.Fatalf("got %s, the RFC says %s", got, result)
 	}
@@ -124,7 +124,7 @@ func TestRFC7396_Section2(t *testing.T) {
 		{"one name twice in the patch", `{"a":{"x":1}}`, `{"a":{"y":2},"a":{"z":3}}`, `{"a":{"x":1,"y":2,"z":3}}`},
 		{"set and then removed in one patch", `{"a":1}`, `{"a":2,"a":null}`, `{}`},
 	} {
-		if got := merged(t, tt.target, patch("", tt.patch)); got != tt.want {
+		if got := merged(t, tt.target, patch("/", tt.patch)); got != tt.want {
 			t.Errorf("%s: %s patched with %s is %s, want %s", tt.rule, tt.target, tt.patch, got, tt.want)
 		}
 	}
@@ -166,9 +166,9 @@ func TestRFC7396_OntoNull(t *testing.T) {
 		want       string
 	}{
 		{"a field replaced by null, then patched", `{}`, []write{replace("/user", `null`), patch("/user", `{"a":1}`)}, `{"user":{"a":1}}`},
-		{"the document replaced by null, then patched", `{}`, []write{replace("", `null`), patch("", `{"a":1}`)}, `{"a":1}`},
+		{"the document replaced by null, then patched", `{}`, []write{replace("/", `null`), patch("/", `{"a":1}`)}, `{"a":1}`},
 		{"a field patched with null, then patched", `{"user":{"x":2}}`, []write{patch("/user", `null`), patch("/user", `{"a":1}`)}, `{"user":{"a":1}}`},
-		{"the document patched with null, then written into", `{"x":2}`, []write{patch("", `null`), replace("/a/b", `1`)}, `{"a":{"b":1}}`},
+		{"the document patched with null, then written into", `{"x":2}`, []write{patch("/", `null`), replace("/a/b", `1`)}, `{"a":{"b":1}}`},
 	} {
 		if got := merged(t, tt.base, tt.writes...); got != tt.want {
 			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
@@ -184,12 +184,12 @@ func TestRFC7396_OntoNull(t *testing.T) {
 func TestRFC7396_PatchesCannotBeCombined(t *testing.T) {
 	const doc, first, second = `{"k":{"old":2}}`, `{"k":null}`, `{"k":{"a":1}}`
 
-	oneAfterAnother := merged(t, doc, patch("", first), patch("", second))
+	oneAfterAnother := merged(t, doc, patch("/", first), patch("/", second))
 	if oneAfterAnother != `{"k":{"a":1}}` {
 		t.Fatalf("one after another: %s", oneAfterAnother)
 	}
-	combined := merged(t, first, patch("", second))
-	if folded := merged(t, doc, patch("", combined)); folded == oneAfterAnother {
+	combined := merged(t, first, patch("/", second))
+	if folded := merged(t, doc, patch("/", combined)); folded == oneAfterAnother {
 		t.Fatalf("the combined patch %s gave the same document: %s", combined, folded)
 	} else if folded != `{"k":{"old":2,"a":1}}` {
 		t.Fatalf("the combined patch %s gave %s", combined, folded)
@@ -298,11 +298,15 @@ func TestRFC7396_AgreesWithTheRFCOnRandomDocuments(t *testing.T) {
 		}
 		var writes []write
 		for j, n := 0, 1+r.Intn(4); j < n; j++ {
+			// 路径用的名字里没有空的，也没有带 "/" 或 "~" 的：那样的成员没有
+			// 路径，只有补丁写得到，而文档和补丁里是有它们的。
 			var on []string
 			for k, depth := 0, r.Intn(4); k < depth; k++ {
-				on = append(on, names[r.Intn(len(names))])
+				if name := names[r.Intn(len(names))]; name != "" && !strings.ContainsAny(name, "/~") {
+					on = append(on, name)
+				}
 			}
-			w := write{r.Intn(2) == 0, Pointer(on...), space() + value(4) + space()}
+			w := write{r.Intn(2) == 0, "/" + strings.Join(on, "/"), space() + value(4) + space()}
 			writes = append(writes, w)
 			want = plainly(want, on, w)
 		}

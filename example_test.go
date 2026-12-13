@@ -90,23 +90,13 @@ func ExampleDocument_errors() {
 	fmt.Println(errors.Is(err, jpatch.ErrValue), err)
 	err = doc.Replace("b", []byte(`2`))
 	fmt.Println(errors.Is(err, jpatch.ErrPath), err)
+	err = doc.Replace("", []byte(`2`)) // 空串不是路径："/" 才是文档本身
+	fmt.Println(errors.Is(err, jpatch.ErrPath), err)
 	fmt.Println(doc)
 	// Output:
 	// true jpatch: the document is not valid JSON: unexpected '}' at offset 7
 	// true jpatch: the value is not valid JSON: unexpected '}' at offset 8
-	// true jpatch: the path is not a JSON Pointer: "b" does not begin with "/"
+	// true jpatch: the path is not valid: "b" does not begin with "/"
+	// true jpatch: the path is not valid: "" does not begin with "/"
 	// {"a":1}
-}
-
-// 名字里有 "/" 或 "~" 时，用 Pointer 来拼路径。
-func ExamplePointer() {
-	path := jpatch.Pointer("files", "src/main.go", "~draft")
-	fmt.Println(path)
-
-	doc, _ := jpatch.Parse([]byte(`{}`))
-	_ = doc.Replace(path, []byte(`true`))
-	fmt.Println(doc)
-	// Output:
-	// /files/src~1main.go/~0draft
-	// {"files":{"src/main.go":{"~draft":true}}}
 }
