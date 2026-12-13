@@ -276,3 +276,35 @@ func TestQuote(t *testing.T) {
 		}
 	}
 }
+
+// TestSpells：spells 说 key 写的是不是 name，与把 key 解出来再比的结果相同，
+// 不管转义在哪里、哪一边更长。
+func TestSpells(t *testing.T) {
+	u := "\\" + "u"
+	keys := []string{
+		`""`, `"a"`, `"ab"`, `"abc"`, `"a\\b"`, `"a\\\\b"`, `"\\"`, `"\""`, `"\n"`, `"a\nb"`, `"\/"`, `"/"`,
+		`"` + u + `0061"`, `"` + u + `0061b"`, `"a` + u + `0062"`, `"` + u + `0061` + u + `0062"`, `"caf` + u + `00e9"`, `"café"`, `"caf"`, `"cafe"`,
+		`"` + u + `d83d` + u + `de00"`, `"` + string(rune(0x1F600)) + `"`, `"` + u + `d83d"`, `"` + u + `de00"`, `"` + u + `d83d` + u + `d83d"`,
+		"\"\xed\xa0\xbd\"", "\"\xff\"", `"` + u + `fffd"`, `"` + u + `0000"`, `"` + u + `005c"`, `"` + u + `0022"`, `"` + u + `005cn"`,
+		`"` + strings.Repeat("x", 100) + `"`, `"` + strings.Repeat(`\t`, 100) + `"`, `"` + strings.Repeat(u+`0041`, 100) + `"`,
+	}
+	names := []string{"", "a", "b", "ab", "abc", "a\\b", "a\\\\b", "\\", "\"", "\n", "\\n", "a\nb", "/", "café", "caf", "cafe", "caf\xc3",
+		string(rune(0x1F600)), "\xed\xa0\xbd", "\xed\xb8\x80", "\xed\xa0\xbd\xed\xa0\xbd", "\xff", "\ufffd", "\x00", strings.Repeat("x", 100), strings.Repeat("x", 99),
+		strings.Repeat("\t", 100), strings.Repeat("A", 100), strings.Repeat("A", 101), `\u0061`, `\n`}
+	for _, key := range keys {
+		if !json.Valid([]byte(key)) {
+			t.Fatalf("the test's key %q is not a JSON string", key)
+		}
+		spelled := string(unquote(nil, []byte(key)))
+		found := false
+		for _, name := range append(names, spelled) {
+			if got, want := spells([]byte(key), []byte(name)), spelled == name; got != want {
+				t.Errorf("spells(%s, %q) = %v; the key spells %q", key, name, got, spelled)
+			}
+			found = found || spelled == name
+		}
+		if !found {
+			t.Errorf("no name is spelled by %s", key)
+		}
+	}
+}

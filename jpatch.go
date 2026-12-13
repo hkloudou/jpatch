@@ -39,6 +39,8 @@ var (
 	// ErrPath：路径不是一个 JSON Pointer。
 	ErrPath = errors.New("jpatch: the path is not a JSON Pointer")
 	// ErrTooDeep：一次写入的值放到它的路径之下，嵌套会超过 MaxDepth 层。
+	// 值是从头往后检查的，先遇到哪样不对就报哪样：嵌套先超了，就是这个
+	// 错误，哪怕它后面还写坏了；路径本身比 MaxDepth 还长时也是，值不用看。
 	ErrTooDeep = errors.New("jpatch: the value is nested too deep to stand at its path")
 )
 
@@ -87,6 +89,10 @@ func (d *Document) Replace(path string, value []byte) error {
 // MergePatch 以 path 上的值为目标，执行 RFC 7396 的 MergePatch。path 为
 // "" 时，它就是 RFC 的函数本身；path 上没有成员、或者不是对象时，目标就是
 // RFC 里那个 “is not an Object” 的目标。
+//
+// 表示删除的是补丁里成员的值 null。补丁本身是 null 时，它和任何不是对象的
+// 补丁一样，整个替换目标：path 上的成员变成 null，而不是消失。要删除 path
+// 上的成员，在它所属的对象上打补丁：MergePatch("/a", `{"b":null}`)。
 //
 // 补丁要一个接一个地应用：两份补丁不能先合成一份再应用，因为前一份里表示
 // 删除的 null，到了后一份面前只是一个会被换掉的值。

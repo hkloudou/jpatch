@@ -236,6 +236,10 @@ func TestNamesStayAsWritten(t *testing.T) {
 // 东西——落单的代理项转义、不是 UTF-8 的字节——都读成 U+FFFD，于是写法不同
 // 的名字会变成同一个。在这里它们始终是不同的成员：打开这个对象不会因此
 // 丢掉其中任何一个。
+//
+// 一个落单的代理项转义所写的名字，是这个代理项按 UTF-8 的办法编出来的三个
+// 字节；把这三个字节直接写在文本里，写的是同一个名字。测试的最后一段说的
+// 就是这个。
 func TestNamesThatCannotBeReadStayApart(t *testing.T) {
 	u := "\\" + "u"
 	base := `{"` + u + `d83d":1,"` + u + `d83e":2,"` + u + `de00":3,"` + "\xff" + `":4,"` + "\xfe" + `":5,"` + u + `fffd":6}`
@@ -245,6 +249,11 @@ func TestNamesThatCannotBeReadStayApart(t *testing.T) {
 	// 而且每一个都能单独指到。
 	if got, want := merged(t, base, patch("", `{"`+u+`D83E":null}`), replace("/\xfe", `9`)),
 		`{"`+u+`d83d":1,"`+u+`de00":3,"`+"\xff"+`":4,"`+"\xfe"+`":9,"`+u+`fffd":6}`; got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	// 一个代理项的转义，和它那三个字节直接写出来：同一个名字，两种写法，
+	// 和 "caf" + u + "00e9" 与 "café" 一样。重名时以后一个为准。
+	if got, want := merged(t, `{"`+u+`d83d":1,"k":0,"`+"\xed\xa0\xbd"+`":2}`, replace("/z", `0`)), `{"k":0,"`+"\xed\xa0\xbd"+`":2,"z":0}`; got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }

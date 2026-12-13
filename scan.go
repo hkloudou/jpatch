@@ -383,51 +383,83 @@ func (t *text) valueEnd(i int) int {
 // 转义，那时返回的就是 key 引号之间的那段，不复制；有转义时解到 buf 里。
 //
 // 名字是字节，不强求是 UTF-8：文本里不是 UTF-8 的字节原样留在名字里，一个
-// 落单的代理项转义（"\ud83d"）解成它自己的三个字节，而不是像 encoding/json
-// 那样都换成 U+FFFD。这样，文本里写法不同、读起来也不同的两个名字，在这里
-// 始终是两个成员，不会因为都“读不出来”而被当成同一个，丢掉其中一个。
+// 落单的代理项转义（"\ud83d"）解成这个代理项按 UTF-8 的办法编出来的三个
+// 字节，而不是像 encoding/json 那样把读不出来的东西都换成 U+FFFD。这样，
+// 两个不同的代理项、两段不同的坏字节，在这里始终是不同的名字，不会因为都
+// “读不出来”而被当成同一个成员，丢掉其中一个。（直接把那三个字节写在文本
+// 里，写的是同一个名字。）
 func unquote(buf, key []byte) []byte {
 	s := key[1 : len(key)-1]
 	if bytes.IndexByte(s, '\\') < 0 {
 		return s
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c != '\\' {
-			buf = append(buf, c)
-			continue
-		}
-		i++
-		switch s[i] {
-		case 'b':
-			buf = append(buf, '\b')
-		case 'f':
-			buf = append(buf, '\f')
-		case 'n':
-			buf = append(buf, '\n')
-		case 'r':
-			buf = append(buf, '\r')
-		case 't':
-			buf = append(buf, '\t')
-		case 'u':
-			r := hex4(s[i+1:])
-			i += 4
-			if isHighSurrogate(r) && len(s)-i > 6 && s[i+1] == '\\' && s[i+2] == 'u' {
-				if low := hex4(s[i+3:]); 0xDC00 <= low && low < 0xE000 {
-					r = 0x10000 + (r-0xD800)<<10 + (low - 0xDC00)
-					i += 6
-				}
-			}
-			if 0xD800 <= r && r < 0xE000 { // 落单的代理项：utf8 不肯编码它
-				buf = append(buf, 0xE0|byte(r>>12), 0x80|byte(r>>6)&0x3F, 0x80|byte(r)&0x3F)
-			} else {
-				buf = utf8.AppendRune(buf, r)
-			}
-		default: // 引号、反斜杠、斜杠
-			buf = append(buf, s[i])
-		}
+	for i := 0; i < len(s); {
+		out, n, next := unescape(s, i)
+		buf = append(buf, out[:n]...)
+		i = next
 	}
 	return buf
+}
+
+// spells 报告 key 这个 JSON 字符串写的是不是 name。不管 key 有多长，它看的
+// 字节都不超过 name 的长度的几倍：先比长短，再一边解转义一边比，在第一处
+// 不同的地方停下。
+func spells(key, name []byte) bool {
+	s := key[1 : len(key)-1]
+	switch {
+	case len(s) < len(name) || len(s) > 6*len(name):
+		return false // 转义只会让名字比它的写法短，最短到六分之一
+	case len(s) == len(name):
+		// 一样长：key 里没有转义才可能，那时两者逐字节相同。
+		return bytes.Equal(s, name) && bytes.IndexByte(name, '\\') < 0
+	}
+	at := 0
+	for i := 0; i < len(s); {
+		out, n, next := unescape(s, i)
+		if len(name)-at < n || !bytes.Equal(name[at:at+n], out[:n]) {
+			return false
+		}
+		at, i = at+n, next
+	}
+	return at == len(name)
+}
+
+// unescape 读出 s[i] 处的一个字节或者一个转义，返回它所写的字节（out 的前
+// n 个）和它之后的位置。
+func unescape(s []byte, i int) (out [4]byte, n, next int) {
+	if out[0] = s[i]; s[i] != '\\' {
+		return out, 1, i + 1
+	}
+	i++
+	switch s[i] {
+	case 'b':
+		out[0] = '\b'
+	case 'f':
+		out[0] = '\f'
+	case 'n':
+		out[0] = '\n'
+	case 'r':
+		out[0] = '\r'
+	case 't':
+		out[0] = '\t'
+	case 'u':
+		r := hex4(s[i+1:])
+		i += 4
+		if isHighSurrogate(r) && len(s)-i > 6 && s[i+1] == '\\' && s[i+2] == 'u' {
+			if low := hex4(s[i+3:]); 0xDC00 <= low && low < 0xE000 {
+				r = 0x10000 + (r-0xD800)<<10 + (low - 0xDC00)
+				i += 6
+			}
+		}
+		if 0xD800 <= r && r < 0xE000 { // 落单的代理项：utf8 不肯编码它
+			out[0], out[1], out[2] = 0xE0|byte(r>>12), 0x80|byte(r>>6)&0x3F, 0x80|byte(r)&0x3F
+			return out, 3, i + 1
+		}
+		return out, utf8.EncodeRune(out[:], r), i + 1
+	default: // 引号、反斜杠、斜杠
+		out[0] = s[i]
+	}
+	return out, 1, i + 1
 }
 
 func isHighSurrogate(r rune) bool { return 0xD800 <= r && r < 0xDC00 }
