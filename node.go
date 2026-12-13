@@ -1,9 +1,6 @@
 package jpatch
 
-import (
-	"bytes"
-	"hash/maphash"
-)
+import "hash/maphash"
 
 // node 是一个 JSON 值：要么是它写入时的文本，要么——一旦有写入进入了它——
 // 是一个对象按顺序排列的成员。成员本身也是 node，所以文档只沿着写入经过的
@@ -22,16 +19,17 @@ type object struct {
 	members []member // 按顺序排列；被删除的成员留在原位，key 是 nil
 	removed int      // members 里被删除的成员有多少
 	// table 是按名字找成员用的散列表，开放定址，大小是 2 的幂，至少一半
-	// 空着。成员不超过 few 个的对象没有它，找的时候挨个比。被删除的成员在
-	// 表里的那一格留着不动：它指着一个 key 是 nil 的成员，跟谁都对不上。
+	// 空着。成员不超过 few 个的对象没有它，找的时候挨个比。表里只有还在的
+	// 成员：删除一个成员时，它的那一格真的空出来（见 vacate），不留记号。
 	table []slot
-	used  int // table 里占了多少格，指着已删除成员的也算
 }
 
 // member 是对象的一个成员。key 是它的名字写入时的原文，带着引号：没有写入
-// 碰过的名字，写出去时和读进来时一字不差。
+// 碰过的名字，写出去时和读进来时一字不差。hash 是名字的散列值，成员进来时
+// 算一次，之后找它、重建散列表都用这个数，不必再去读名字。
 type member struct {
-	key []byte
+	key  []byte
+	hash uint32
 	node
 }
 
@@ -49,16 +47,19 @@ var seed = maphash.MakeSeed()
 
 func hashOf(name []byte) uint32 { return uint32(maphash.Bytes(seed, name)) }
 
-// named 报告这个成员的名字是不是 name。
-func (m *member) named(name []byte) bool {
-	if m.key == nil {
+// named 报告这个成员是不是还在、名字是不是 name；hash 是 name 的散列值。
+// 散列值不同就不必看名字，所以找一个名字时，几乎从不去读别的名字。
+func (m *member) named(name []byte, hash uint32) bool {
+	return m.key != nil && m.hash == hash && spells(m.key, name)
+}
+
+// same 报告这两个成员是不是同名。
+func (m *member) same(other *member) bool {
+	if m.key == nil || other.key == nil || m.hash != other.hash {
 		return false
 	}
-	if bytes.IndexByte(m.key, '\\') < 0 {
-		return bytes.Equal(m.key[1:len(m.key)-1], name)
-	}
 	var buf [64]byte
-	return bytes.Equal(unquote(buf[:0], m.key), name)
+	return spells(m.key, unquote(buf[:0], other.key))
 }
 
 // open 把这个值拆成它的成员。不是对象的值会变成一个空对象：两种写入都这样
@@ -82,6 +83,7 @@ func (n *node) open() *object {
 			}
 		}
 		o.members = make([]member, 0, count)
+		var buf [64]byte
 		for r := read(in, n.start); ; {
 			key, value, ok := r.name()
 			if !ok {
@@ -89,7 +91,7 @@ func (n *node) open() *object {
 			}
 			end := in.valueEnd(value)
 			r.after(end)
-			o.members = append(o.members, member{key, node{in: in, start: value, end: end}})
+			o.members = append(o.members, member{key, hashOf(unquote(buf[:0], key)), node{in: in, start: value, end: end}})
 		}
 		o.rebuild(2*len(o.members) + 2)
 	}
@@ -97,8 +99,12 @@ func (n *node) open() *object {
 	return o
 }
 
+// live 是还在的成员有多少。
+func (o *object) live() int { return len(o.members) - o.removed }
+
 // rebuild 去掉被删除的成员留下的空位，再按现有的成员重建散列表，表里至少
-// 有 slots 格。两个成员同名时，以后一个为准，前一个被删除。
+// 有 slots 格。两个成员同名时，以后一个为准，前一个被删除。它用的是每个
+// 成员记着的散列值，不去读名字，所以代价只跟成员的个数有关。
 //
 // members 里的位置变了，所以指向 members 内部的指针从此作废：调用它的时候，
 // 手里不能留着这样的指针。
@@ -115,13 +121,14 @@ func (o *object) rebuild(slots int) {
 		}
 		o.members, o.removed = live, 0
 	}
-	o.table, o.used = nil, 0
-	var buf [64]byte
+	o.table = nil
 	if len(o.members) <= few {
 		for i := 1; i < len(o.members); i++ {
-			if j := o.find(unquote(buf[:0], o.members[i].key)); j < i {
-				o.members[j] = member{}
-				o.removed++
+			for j := 0; j < i; j++ {
+				if o.members[j].same(&o.members[i]) {
+					o.members[j] = member{}
+					o.removed++
+				}
 			}
 		}
 		return
@@ -132,81 +139,108 @@ func (o *object) rebuild(slots int) {
 	}
 	o.table = make([]slot, size)
 	for i := range o.members {
-		o.index(i, unquote(buf[:0], o.members[i].key))
+		o.index(i)
 	}
 }
 
-// index 把 members[i] 记进散列表，name 是它的名字。表里已经有同名的成员时，
-// 那个成员被删除，它的那一格改指这一个。
-func (o *object) index(i int, name []byte) {
-	hash, mask := hashOf(name), uint32(len(o.table)-1)
-	at := hash & mask
+// index 把 members[i] 记进散列表。表里已经有同名的成员时，那个成员被删除，
+// 它的那一格改指这一个。
+func (o *object) index(i int) {
+	m := &o.members[i]
+	mask := uint32(len(o.table) - 1)
+	at := m.hash & mask
 	for ; o.table[at].at != 0; at = (at + 1) & mask {
-		if s := o.table[at]; s.hash == hash && o.members[s.at-1].named(name) {
+		if s := o.table[at]; s.hash == m.hash && o.members[s.at-1].same(m) {
 			o.members[s.at-1] = member{}
 			o.removed++
-			o.table[at].at = uint32(i + 1)
-			return
+			break
 		}
 	}
-	o.table[at] = slot{hash, uint32(i + 1)}
-	o.used++
+	o.table[at] = slot{m.hash, uint32(i + 1)}
+}
+
+// lookup 返回名为 name 的成员在 members 里的位置，以及它在散列表里占的那
+// 一格；hash 是 name 的散列值。没有这个成员时两者都是 -1；对象没有散列表
+// 时，格子总是 -1。
+func (o *object) lookup(name []byte, hash uint32) (i, at int) {
+	if o.table == nil {
+		for i := range o.members {
+			if o.members[i].named(name, hash) {
+				return i, -1
+			}
+		}
+		return -1, -1
+	}
+	mask := uint32(len(o.table) - 1)
+	for at := hash & mask; ; at = (at + 1) & mask {
+		switch s := o.table[at]; {
+		case s.at == 0:
+			return -1, -1
+		case s.hash == hash && o.members[s.at-1].named(name, hash):
+			return int(s.at - 1), int(at)
+		}
+	}
 }
 
 // find 返回名为 name 的成员在 members 里的位置；没有这个成员时返回 -1。
 func (o *object) find(name []byte) int {
-	if o.table == nil {
-		for i := range o.members {
-			if o.members[i].named(name) {
-				return i
-			}
-		}
-		return -1
-	}
-	hash, mask := hashOf(name), uint32(len(o.table)-1)
-	for at := hash & mask; ; at = (at + 1) & mask {
-		switch s := o.table[at]; {
-		case s.at == 0:
-			return -1
-		case s.hash == hash && o.members[s.at-1].named(name):
-			return int(s.at - 1)
-		}
-	}
+	i, _ := o.lookup(name, hashOf(name))
+	return i
 }
 
 // member 返回名为 name 的成员；没有的话就添加一个，值为 null，排在最后。
 // 添加时，成员的名字写成 key；key 是 nil 时，按 name 现写一个。
 func (o *object) member(key, name []byte) *node {
-	if i := o.find(name); i >= 0 {
+	hash := hashOf(name)
+	if i, _ := o.lookup(name, hash); i >= 0 {
 		return &o.members[i].node
 	}
 	if key == nil {
 		key = quote(nil, name)
 	}
-	o.members = append(o.members, member{key: key})
+	o.members = append(o.members, member{key: key, hash: hash})
 	switch {
 	case o.table == nil && len(o.members) <= few:
-	case o.table == nil || (o.used+1)*2 > len(o.table):
-		o.rebuild(4 * len(o.members)) // 留出余地：重建一次，够再添这么多成员
+	case o.table == nil || o.live()*2 > len(o.table):
+		o.rebuild(4 * o.live()) // 留出余地：重建一次，够再添这么多成员
 	default:
-		o.index(len(o.members)-1, name)
+		o.index(len(o.members) - 1)
 	}
 	return &o.members[len(o.members)-1].node // 重建不改变成员的先后，新成员还是最后一个
 }
 
 // remove 删除名为 name 的成员，如果有的话。
 func (o *object) remove(name []byte) {
-	i := o.find(name)
+	i, at := o.lookup(name, hashOf(name))
 	if i < 0 {
 		return
 	}
 	o.members[i] = member{}
 	o.removed++
-	// 被删除的成员只占着位置。占掉一半以上时把它们挤掉，这样一个成员被
-	// 反复删除又设置的对象，大小始终跟着它实际有的成员走。
-	if o.removed > 32 && o.removed > len(o.members)/2 {
-		o.rebuild(4 * (len(o.members) - o.removed))
+	if at >= 0 {
+		o.vacate(uint32(at))
 	}
+	// 被删除的成员在 members 里只占着位置。占掉一半以上时把它们挤掉，这样
+	// 一个成员被反复删除又设置的对象，大小始终跟着它实际有的成员走。
+	if o.removed > 32 && o.removed > len(o.members)/2 {
+		o.rebuild(4 * o.live())
+	}
+}
+
+// vacate 空出散列表的第 at 格，并把排在它后面、本来想待在它这里或者更前面
+// 的那些格子挨个往前挪，补上空出来的位置。这样表里没有“删过”的记号：一个
+// 名字被删除又设置多少次，找它要走的路都不会变长。
+func (o *object) vacate(at uint32) {
+	mask := uint32(len(o.table) - 1)
+	for next := (at + 1) & mask; o.table[next].at != 0; next = (next + 1) & mask {
+		// 这一格的成员本来想待在 home。从 home 走到 next 的路上经过 at 的话，
+		// 它就能挪到 at 去。
+		if home := o.table[next].hash & mask; (next-home)&mask >= (next-at)&mask {
+			o.table[at] = o.table[next]
+			at = next
+		}
+	}
+	o.table[at] = slot{}
 }
 
 // patch 把从 in.data[i] 开始的那份 JSON Merge Patch 合并进这个值，返回补丁
