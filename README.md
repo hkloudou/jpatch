@@ -1,11 +1,27 @@
 # jpatch
 
-把写入应用到一份 JSON 文档上。写入有两种：
+[![最新版本](https://img.shields.io/github/v/release/hkloudou/jpatch?sort=semver&logo=github&color=2563eb)](https://github.com/hkloudou/jpatch/releases/latest)
+[![Go 版本](https://img.shields.io/github/go-mod/go-version/hkloudou/jpatch?logo=go&logoColor=white&color=007D9C&label=Go)](https://github.com/hkloudou/jpatch/blob/main/go.mod)
+[![无外部依赖](https://img.shields.io/badge/dependencies-0-238636)](https://pkg.go.dev/github.com/hkloudou/jpatch?tab=imports)
+[![CI](https://github.com/hkloudou/jpatch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hkloudou/jpatch/actions/workflows/ci.yml)
+[![开放问题](https://img.shields.io/github/issues/hkloudou/jpatch?color=238636)](https://github.com/hkloudou/jpatch/issues)
+
+`github.com/hkloudou/jpatch` 把写入应用到一份 JSON 文档上。写入有两种：
 
 - **Replace**：把一个值放到某个路径上。
 - **MergePatch**：把一份 JSON Merge Patch（[RFC 7396](https://www.rfc-editor.org/rfc/rfc7396)）合并进某个路径上已有的内容。
 
-文档从不被转成 Go 值，它始终是写入时的那些字节。只依赖标准库。
+文档从不被转成 Go 值，它始终是写入时的那些字节。只依赖 Go 标准库。
+
+## 安装
+
+```bash
+go get github.com/hkloudou/jpatch
+```
+
+需要 Go 1.21 或更新的版本。
+
+## 用法
 
 ```go
 import "github.com/hkloudou/jpatch"
@@ -25,8 +41,6 @@ doc.Bytes() // {"user":{"name":"Bob","city":"NYC"},"tags":["a","b"]}
 out, err := jpatch.Replace(doc, "/user/name", []byte(`"Bob"`))
 out, err := jpatch.MergePatch(doc, patch) // 就是 RFC 7396 的 MergePatch(doc, patch)
 ```
-
-需要 Go 1.21 或更新的版本。
 
 ## 它保证什么
 
