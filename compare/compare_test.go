@@ -11,6 +11,8 @@ package compare
 
 import (
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
@@ -96,7 +98,36 @@ func TestMergePatch_WhereTheyDiffer(t *testing.T) {
 	}
 }
 
-// TestMergePatch_WhereTheyAgree：数字的写法和成员的顺序，两个库都保得住；
+// TestMergePatch_NewMembersComeInThePatchsOrder：已有的成员，两个库都留在
+// 原位。补丁新加的成员，jpatch 按它们在补丁里的先后排在最后；json-patch
+// 把补丁读进一个 Go map 再遍历，所以新成员的先后每次运行都可能不一样——
+// 同一份文档、同一份补丁，写出来的文本不是同一个。
+func TestMergePatch_NewMembersComeInThePatchsOrder(t *testing.T) {
+	doc, patch := []byte(`{"z":1,"a":2,"m":3}`), []byte(`{"q":1,"b":2,"y":3,"c":4,"a":9}`)
+	const kept = `{"z":1,"a":9,"m":3,`
+	texts := map[string]bool{}
+	for i := 0; i < 300; i++ {
+		if got := outcome(jpatch.MergePatch(doc, patch)); got != kept+`"q":1,"b":2,"y":3,"c":4}` {
+			t.Fatalf("jpatch: %s", got)
+		}
+		got := outcome(jsonpatch.MergePatch(doc, patch))
+		if !strings.HasPrefix(got, kept) || !sameValue(got, kept+`"q":1,"b":2,"y":3,"c":4}`) {
+			t.Fatalf("json-patch: %s", got)
+		}
+		texts[got] = true
+	}
+	if len(texts) < 2 {
+		t.Errorf("json-patch wrote the new members in one order 300 times over: %v", texts)
+	}
+}
+
+// sameValue 报告 a 和 b 是否是同一个 JSON 值，成员的顺序不限。
+func sameValue(a, b string) bool {
+	var x, y any
+	return json.Unmarshal([]byte(a), &x) == nil && json.Unmarshal([]byte(b), &y) == nil && reflect.DeepEqual(x, y)
+}
+
+// TestMergePatch_WhereTheyAgree：数字的写法和已有成员的顺序，两个库都保得住；
 // 不是 JSON 的文档和补丁，两个库都拒绝。
 func TestMergePatch_WhereTheyAgree(t *testing.T) {
 	for _, tt := range []struct{ doc, patch, want string }{
