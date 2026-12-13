@@ -1,0 +1,69 @@
+# CI：gofmt + go vet + 测试，测试跑两遍（普通和 -race），在 go.mod 写的最低
+# 版本和最新的稳定版上各跑一次。compare 模块（和别的库的对照）单独跑：它的
+# 依赖不是 jpatch 的依赖。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.21", "stable"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+
+      - name: gofmt
+        if: matrix.go == 'stable'
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "gofmt needed on:" && echo "$out" && exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -count=1 ./...
+
+      - name: go test -race
+        run: go test -count=1 -race ./...
+
+      # 模糊测试各跑一小会儿：检查器对着 encoding/json，写入对着 RFC 7396 的
+      # 函数最直白的写法。
+      - name: fuzz
+        if: matrix.go == 'stable'
+        run: |
+          go test -run '^$' -fuzz FuzzCheck -fuzztime 20s .
+          go test -run '^$' -fuzz FuzzWrites -fuzztime 40s .
+
+  compare:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: compare
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -count=1 ./...
